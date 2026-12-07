@@ -287,7 +287,7 @@ async function savePlan(event) {
   try {
     const result = id ? await db.from("t06_plans").update(payload).eq("id",id).select("*").single() : await db.from("t06_plans").insert(payload).select("*").single();
     const saved = checkError(result);
-    closePlanForm(); await loadAll(saved.id); setStatus(id ? "계획을 수정했습니다. 이전 원본은 수정 이력에 보존됩니다." : "새 계획을 서버에 저장했습니다.", false);
+    closePlanForm(); await loadAll(saved.id); if (!id) { $("reflection-start").value=saved.start_date; $("reflection-end").value=saved.end_date; $("reflection-text").value=""; $("improvement").value=""; $("next-start").value=""; $("next-end").value=""; renderAll(); } setStatus(id ? "계획을 수정했습니다. 이전 원본은 수정 이력에 보존됩니다." : "새 계획을 서버에 저장했습니다.", false);
   } catch (error) { setStatus("계획 저장 실패: " + error.message, true); }
   finally { setBusy(false); }
 }
@@ -344,6 +344,7 @@ async function saveLog(event) {
   if (!todoId || !start || !end) { setStatus("할 일과 시작·종료 시각을 입력해 주세요.",true); return; }
   const startMs=new Date(start+":00+09:00").getTime(), endMs=new Date(end+":00+09:00").getTime();
   if (!Number.isFinite(startMs)||!Number.isFinite(endMs)||endMs<=startMs) { setStatus("종료 시각은 시작 시각보다 늦어야 합니다. 실제 소요가 0분인 기록은 저장하지 않습니다.",true); return; }
+  if (endMs>Date.now()+60000) { setStatus("실행 기록의 종료 시각은 미래일 수 없습니다.",true); return; }
   const actual=round2((endMs-startMs)/60000);
   const payload={todo_id:todoId,started_at:new Date(startMs).toISOString(),ended_at:new Date(endMs).toISOString(),actual_minutes:actual,blocker_reason:$("log-blocker").value.trim()};
   setBusy(true);
@@ -385,7 +386,7 @@ async function createNextPlan(event) {
     const plan=checkError(await db.from("t06_plans").insert({title,start_date:start,end_date:end,priority:$("next-priority").value,estimated_minutes:Math.floor(num($("next-estimate").value)),success_criteria:$("next-goal").value.trim()}).select("*").single());
     try { checkError(await db.from("t06_plan_improvement_links").insert({next_plan_id:plan.id,source_reflection_id:reflection.id,improvement_text:improvement}).select("*").single()); }
     catch(linkError) { await db.from("t06_plans").update({deleted_at:new Date().toISOString(),status:"paused"}).eq("id",plan.id); throw new Error("다음 계획은 생성됐지만 개선점 연결에 실패했습니다. 숨김 처리 후 오류를 표시합니다: "+linkError.message); }
-    await loadAll(plan.id); $("next-title").value=""; $("next-goal").value=""; $("next-estimate").value="0"; setStatus("회고 " + reflection.id + "의 개선점을 다음 계획 " + plan.id + "에 연결했습니다.",false);
+    await loadAll(plan.id); $("reflection-start").value=start; $("reflection-end").value=end; $("reflection-text").value=""; $("improvement").value=""; $("next-start").value=""; $("next-end").value=""; renderAll(); $("next-title").value=""; $("next-goal").value=""; $("next-estimate").value="0"; setStatus("회고 " + reflection.id + "의 개선점을 다음 계획 " + plan.id + "에 연결했습니다.",false);
   } catch(error) { setStatus("다음 계획 연결 실패: "+error.message,true); }
   finally { setBusy(false); }
 }
@@ -424,3 +425,4 @@ $("log-start").value=dateFromISO(new Date(Date.now()-30*60000).toISOString());
 $("log-end").value=dateFromISO(new Date().toISOString());
 updateLogDuration();
 loadAll();
+
