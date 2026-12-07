@@ -91,7 +91,9 @@ async function loadAll(preferredPlanId) {
     state.links = checkError(results[5]) || [];
     state.revisions = checkError(results[6]) || [];
     const wanted = preferredPlanId || $("plan-select").value;
-    state.plan = state.plans.find((p) => p.id === wanted) || state.plans[0] || null;
+    const remembered = state.plans.find((p) => p.id === wanted);
+    const populated = state.plans.find((p) => state.todos.some((todo) => todo.plan_id === p.id));
+    state.plan = remembered || populated || state.plans[0] || null;
     renderAll();
     setConnection("연결됨 · 서버 DB 저장 · " + state.plans.length + "개 계획", false);
     if (!state.plans.length) setStatus("서버 연결 완료. 첫 계획을 만들면 여기서 시작합니다.", false);
