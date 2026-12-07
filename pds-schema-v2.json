@@ -1,0 +1,147 @@
+{
+  "version": "pds-schema-v2",
+  "project": "t06-plan-do-see-diary",
+  "privacy": {
+    "authentication": "none",
+    "visibility": "public to anyone with the link",
+    "allowedData": "public-safe T06 task progress only",
+    "secretKey": "none in client; use publishable key only"
+  },
+  "dateRules": {
+    "dateOnly": "PostgreSQL DATE formatted YYYY-MM-DD; calendar dates are Asia/Seoul",
+    "timestamps": "timestamptz stored as UTC ISO-8601; display in Asia/Seoul",
+    "durationUnit": "minutes; numeric precision 2"
+  },
+  "tables": {
+    "t06_plans": {
+      "primaryKey": "id uuid",
+      "fields": [
+        "title",
+        "start_date",
+        "end_date",
+        "priority",
+        "success_criteria",
+        "estimated_minutes",
+        "status",
+        "version",
+        "created_at",
+        "updated_at",
+        "deleted_at"
+      ],
+      "checks": [
+        "end_date >= start_date",
+        "priority in low|medium|high",
+        "version >= 1"
+      ],
+      "relations": [
+        "one plan -> many t06_todos",
+        "one plan -> many t06_reflections",
+        "one plan -> many t06_plan_revisions"
+      ]
+    },
+    "t06_plan_revisions": {
+      "primaryKey": "id uuid",
+      "fields": [
+        "plan_id",
+        "revision",
+        "snapshot jsonb",
+        "saved_at"
+      ],
+      "unique": [
+        "plan_id, revision"
+      ],
+      "relations": [
+        "plan_id -> t06_plans.id; old plan snapshot inserted by before-update trigger"
+      ]
+    },
+    "t06_todos": {
+      "primaryKey": "id uuid",
+      "fields": [
+        "plan_id",
+        "title",
+        "due_date",
+        "priority",
+        "tags text[]",
+        "estimated_minutes",
+        "status",
+        "blocked_reason",
+        "sort_order",
+        "created_at",
+        "updated_at",
+        "deleted_at"
+      ],
+      "relations": [
+        "plan_id -> t06_plans.id",
+        "one todo -> many t06_execution_records",
+        "one todo -> zero-or-one t06_completion_records"
+      ]
+    },
+    "t06_execution_records": {
+      "primaryKey": "id uuid",
+      "fields": [
+        "todo_id",
+        "started_at",
+        "ended_at",
+        "actual_minutes",
+        "blocker_reason",
+        "created_at"
+      ],
+      "relations": [
+        "todo_id -> t06_todos.id"
+      ],
+      "checks": [
+        "ended_at >= started_at",
+        "actual_minutes >= 0"
+      ]
+    },
+    "t06_completion_records": {
+      "primaryKey": "todo_id uuid",
+      "fields": [
+        "todo_id",
+        "completed_at",
+        "active",
+        "updated_at"
+      ],
+      "relations": [
+        "todo_id -> t06_todos.id; primary key makes repeated completion idempotent"
+      ]
+    },
+    "t06_reflections": {
+      "primaryKey": "id uuid",
+      "fields": [
+        "plan_id",
+        "period_start",
+        "period_end",
+        "reflection",
+        "improvement",
+        "created_at",
+        "updated_at"
+      ],
+      "unique": [
+        "plan_id, period_start, period_end"
+      ],
+      "relations": [
+        "plan_id -> t06_plans.id"
+      ]
+    },
+    "t06_plan_improvement_links": {
+      "primaryKey": "next_plan_id uuid",
+      "fields": [
+        "next_plan_id",
+        "source_reflection_id",
+        "improvement_text",
+        "created_at"
+      ],
+      "relations": [
+        "next_plan_id -> t06_plans.id",
+        "source_reflection_id -> t06_reflections.id"
+      ]
+    }
+  },
+  "rls": {
+    "enabled": true,
+    "policyScope": "only t06_* tables",
+    "publicAccess": "anonymous CRUD for task data as required; plan revisions SELECT only, trigger inserts old snapshots; all content must be public-safe",
+    "existingTablesModified": []
+  }
+}
