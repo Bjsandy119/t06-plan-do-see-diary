@@ -56,7 +56,7 @@ export default async function handler(req, res) {
     if (action === 'session' && req.method === 'GET') {
       const session = await loadSession(req, res);
       if (!session) return sendJson(res, 401, { error: 'AUTH_REQUIRED' });
-      return sendJson(res, 200, { user: publicUser(session.user) });
+      return sendJson(res, 200, { user: publicUser(session.user), expiresAt: session.claims && session.claims.exp || null });
     }
     if (action === 'signup' && req.method === 'POST') {
       if (!sameOrigin(req)) return sendJson(res, 403, { error: 'ORIGIN_DENIED' });
@@ -125,8 +125,8 @@ export default async function handler(req, res) {
       if (!session) return sendJson(res, 401, { error: 'AUTH_REQUIRED' });
       const result = await migrationStatus(session.accessToken);
       if (!result.response.ok) return sendJson(res, 503, { error: '자료 이관 상태를 확인하지 못했습니다.' });
-      const claim = result.data === true ? await readClaim(session.user, session.accessToken).catch(() => null) : null;
-      return sendJson(res, 200, { available: result.data === true, imported: Boolean(claim && claim.imported_at), counts: claim && claim.record_counts || {} });
+      const claim = await readClaim(session.user, session.accessToken).catch(() => null);
+      return sendJson(res, 200, { available: result.data === true, imported: Boolean(claim && claim.imported_at), claimed: Boolean(claim), counts: claim && claim.record_counts || {} });
     }
     if (action === 'migrate-t06' && req.method === 'POST') {
       if (!sameOrigin(req)) return sendJson(res, 403, { error: 'ORIGIN_DENIED' });
