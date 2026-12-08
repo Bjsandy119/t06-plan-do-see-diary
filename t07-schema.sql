@@ -59,7 +59,7 @@ CREATE TABLE IF NOT EXISTS public.t07_plan_improvement_links (
   next_plan_id uuid PRIMARY KEY, source_reflection_id uuid NOT NULL, owner_id uuid NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
   improvement_text text NOT NULL CHECK (length(trim(improvement_text)) BETWEEN 1 AND 1000), created_at timestamptz NOT NULL DEFAULT now(),
   FOREIGN KEY (next_plan_id, owner_id) REFERENCES public.t07_plans(id, owner_id) ON DELETE CASCADE,
-  FOREIGN KEY (source_reflection_id, owner_id) REFERENCES public.t07_reflections(id, owner_id) ON DELETE RESTRICT
+  FOREIGN KEY (source_reflection_id, owner_id) REFERENCES public.t07_reflections(id, owner_id) ON DELETE CASCADE
 );
 CREATE OR REPLACE FUNCTION public.t07_touch_updated_at()
 RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog AS $$ BEGIN NEW.updated_at := now(); RETURN NEW; END; $$;
@@ -124,6 +124,8 @@ DROP POLICY IF EXISTS t07_plans_owner_all ON public.t07_plans;
 CREATE POLICY t07_plans_owner_all ON public.t07_plans FOR ALL TO authenticated USING(owner_id=auth.uid() AND public.t07_session_is_active()) WITH CHECK(owner_id=auth.uid() AND public.t07_session_is_active());
 DROP POLICY IF EXISTS t07_revisions_owner_read ON public.t07_plan_revisions;
 CREATE POLICY t07_revisions_owner_read ON public.t07_plan_revisions FOR SELECT TO authenticated USING(owner_id=auth.uid() AND public.t07_session_is_active());
+DROP POLICY IF EXISTS t07_revisions_import_own ON public.t07_plan_revisions;
+CREATE POLICY t07_revisions_import_own ON public.t07_plan_revisions FOR INSERT TO authenticated WITH CHECK(owner_id=auth.uid() AND public.t07_session_is_active());
 DROP POLICY IF EXISTS t07_todos_owner_all ON public.t07_todos;
 CREATE POLICY t07_todos_owner_all ON public.t07_todos FOR ALL TO authenticated USING(owner_id=auth.uid() AND public.t07_session_is_active()) WITH CHECK(owner_id=auth.uid() AND public.t07_session_is_active());
 DROP POLICY IF EXISTS t07_execution_owner_all ON public.t07_execution_records;
@@ -153,7 +155,7 @@ CREATE POLICY t07_migration_claim_update_own ON public.t07_migration_claims FOR 
 
 GRANT USAGE ON SCHEMA public TO authenticated;
 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.t07_plans, public.t07_todos, public.t07_execution_records, public.t07_completion_records, public.t07_reflections, public.t07_plan_improvement_links TO authenticated;
-GRANT SELECT ON TABLE public.t07_plan_revisions TO authenticated;
+GRANT SELECT, INSERT ON TABLE public.t07_plan_revisions TO authenticated;
 GRANT SELECT, INSERT, UPDATE ON TABLE public.t07_sessions TO authenticated;
 GRANT SELECT, INSERT ON TABLE public.t07_revoked_sessions TO authenticated;
 GRANT SELECT, INSERT, UPDATE ON TABLE public.t07_migration_claims TO authenticated;
