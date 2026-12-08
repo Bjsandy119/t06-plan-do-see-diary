@@ -1,0 +1,16 @@
+{
+  "rewrites": [
+    {
+      "source": "/api/auth/:action",
+      "destination": "/api/auth?action=:action"
+    },
+    {
+      "source": "/api/t07/:resource/:id",
+      "destination": "/api/data?resource=:resource&id=:id"
+    },
+    {
+      "source": "/api/t07/:resource",
+      "destination": "/api/data?resource=:resource"
+    }
+  ]
+}
