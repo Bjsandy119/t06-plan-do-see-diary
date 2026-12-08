@@ -159,4 +159,3 @@ GRANT SELECT, INSERT ON TABLE public.t07_plan_revisions TO authenticated;
 GRANT SELECT, INSERT, UPDATE ON TABLE public.t07_sessions TO authenticated;
 GRANT SELECT, INSERT ON TABLE public.t07_revoked_sessions TO authenticated;
 GRANT SELECT, INSERT, UPDATE ON TABLE public.t07_migration_claims TO authenticated;
-
