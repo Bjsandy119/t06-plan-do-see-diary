@@ -1,9 +1,41 @@
-import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
-import { SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY } from "./config.js";
-
-const db = createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, { auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false } });
+async function apiRequest(path, method, payload, mode) {
+  const headers = {};
+  if (payload !== undefined) headers['Content-Type'] = 'application/json';
+  if (mode) headers['x-result-mode'] = mode;
+  try {
+    const response = await fetch(path, { method: method || 'GET', credentials: 'same-origin', cache: 'no-store', headers, body: payload === undefined ? undefined : JSON.stringify(payload) });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) return { data: null, error: new Error(data.error || 'SERVER_REQUEST_FAILED'), status: response.status };
+    return { data, error: null, status: response.status };
+  } catch {
+    return { data: null, error: new Error('서버에 연결할 수 없습니다.'), status: 0 };
+  }
+}
+class ApiQuery {
+  constructor(table) { this.table = table; this.method = 'GET'; this.params = new URLSearchParams(); this.body = undefined; this.mode = 'many'; this.promise = null; }
+  select(columns) { this.params.set('select', columns || '*'); return this; }
+  is(column, value) { this.params.set(column, 'is.' + (value === null ? 'null' : String(value))); return this; }
+  eq(column, value) { this.params.set(column, 'eq.' + String(value)); return this; }
+  order(column, options) { this.params.set('order', column + '.' + (options && options.ascending === false ? 'desc' : 'asc')); return this; }
+  insert(body) { this.method = 'POST'; this.body = body; return this; }
+  upsert(body, options) { this.method = 'POST'; this.body = body; if (options && options.onConflict) this.params.set('on_conflict', options.onConflict); return this; }
+  update(body) { this.method = 'PATCH'; this.body = body; return this; }
+  delete() { this.method = 'DELETE'; this.body = undefined; return this; }
+  single() { this.mode = 'single'; return this.execute(); }
+  maybeSingle() { this.mode = 'maybe-single'; return this.execute(); }
+  execute() {
+    if (!this.promise) {
+      const query = this.params.toString();
+      const url = '/api/t07/' + encodeURIComponent(this.table) + (query ? '?' + query : '');
+      this.promise = apiRequest(url, this.method, this.body, this.mode === 'many' ? undefined : this.mode);
+    }
+    return this.promise;
+  }
+  then(resolve, reject) { return this.execute().then(resolve, reject); }
+}
+const db = { from: (table) => new ApiQuery(table) };
 const $ = (id) => document.getElementById(id);
-const state = { plans: [], plan: null, todos: [], logs: [], completions: [], reflections: [], links: [], revisions: [], selectedEvidence: "" };
+const state = { user: null, plans: [], plan: null, todos: [], logs: [], completions: [], reflections: [], links: [], revisions: [], selectedEvidence: "" };
 let busy = false;
 const rank = { high: 0, medium: 1, low: 2 };
 const statusNames = { todo: "할 일", in_progress: "진행 중", completed: "완료" };
@@ -40,7 +72,7 @@ function setStatus(message, isError) {
 function setConnection(message, isError) {
   const el = $("connection"); el.textContent = message; el.style.color = isError ? "#9b3535" : "";
 }
-function checkError(result) { if (result.error) throw new Error(result.error.message || "서버 요청에 실패했습니다."); return result.data; }
+function checkError(result) { if (result.error) { if (result.status === 401 && state.user) { setAuthView(null); showAuthMessage("세션이 끝났습니다. 다시 로그인해 주세요.", true); } throw new Error(result.error.message || "서버 요청에 실패했습니다."); } return result.data; }
 function make(tag, className, text) {
   const el = document.createElement(tag);
   if (className) el.className = className;
@@ -72,16 +104,17 @@ function currentImprovement() {
 function setBusy(value) { busy = value; document.querySelectorAll("button[type=submit]").forEach((b) => { b.disabled = value; }); }
 
 async function loadAll(preferredPlanId) {
+  if (!state.user) return;
   setConnection("서버에서 데이터 불러오는 중…", false);
   try {
     const results = await Promise.all([
-      db.from("t06_plans").select("*").is("deleted_at", null).order("updated_at", { ascending: false }),
-      db.from("t06_todos").select("*").is("deleted_at", null).order("created_at", { ascending: true }),
-      db.from("t06_execution_records").select("*").order("started_at", { ascending: false }),
-      db.from("t06_completion_records").select("*"),
-      db.from("t06_reflections").select("*").order("updated_at", { ascending: false }),
-      db.from("t06_plan_improvement_links").select("*"),
-      db.from("t06_plan_revisions").select("*").order("saved_at", { ascending: false })
+      db.from("t07_plans").select("*").is("deleted_at", null).order("updated_at", { ascending: false }),
+      db.from("t07_todos").select("*").is("deleted_at", null).order("created_at", { ascending: true }),
+      db.from("t07_execution_records").select("*").order("started_at", { ascending: false }),
+      db.from("t07_completion_records").select("*"),
+      db.from("t07_reflections").select("*").order("updated_at", { ascending: false }),
+      db.from("t07_plan_improvement_links").select("*"),
+      db.from("t07_plan_revisions").select("*").order("saved_at", { ascending: false })
     ]);
     state.plans = checkError(results[0]) || [];
     state.todos = checkError(results[1]) || [];
@@ -100,7 +133,7 @@ async function loadAll(preferredPlanId) {
   } catch (error) {
     setConnection("서버 연결에 실패했습니다.", true);
     setStatus("데이터를 불러오지 못했습니다: " + error.message, true);
-    console.error("T06 data load failed", error.message);
+    console.error("T07 data load failed", error.message);
   }
 }
 
@@ -287,7 +320,7 @@ async function savePlan(event) {
   if (!payload.title) { setStatus("계획 이름을 입력해 주세요.", true); return; }
   setBusy(true);
   try {
-    const result = id ? await db.from("t06_plans").update(payload).eq("id",id).select("*").single() : await db.from("t06_plans").insert(payload).select("*").single();
+    const result = id ? await db.from("t07_plans").update(payload).eq("id",id).select("*").single() : await db.from("t07_plans").insert(payload).select("*").single();
     const saved = checkError(result);
     closePlanForm(); await loadAll(saved.id); if (!id) { $("reflection-start").value=saved.start_date; $("reflection-end").value=saved.end_date; $("reflection-text").value=""; $("improvement").value=""; $("next-start").value=""; $("next-end").value=""; renderAll(); } setStatus(id ? "계획을 수정했습니다. 이전 원본은 수정 이력에 보존됩니다." : "새 계획을 서버에 저장했습니다.", false);
   } catch (error) { setStatus("계획 저장 실패: " + error.message, true); }
@@ -307,10 +340,10 @@ async function saveTodo(event) {
   if (!id) payload.sort_order=planTodos().length;
   setBusy(true);
   try {
-    const result=id?await db.from("t06_todos").update(payload).eq("id",id).select("*").single():await db.from("t06_todos").insert(payload).select("*").single();
+    const result=id?await db.from("t07_todos").update(payload).eq("id",id).select("*").single():await db.from("t07_todos").insert(payload).select("*").single();
     const saved=checkError(result);
-    if (saved.status === "completed") checkError(await db.from("t06_completion_records").upsert({todo_id:saved.id,active:true,completed_at:new Date().toISOString(),updated_at:new Date().toISOString()},{onConflict:"todo_id"}));
-    else if (id && completionFor(id)) checkError(await db.from("t06_completion_records").upsert({todo_id:id,active:false,updated_at:new Date().toISOString()},{onConflict:"todo_id"}));
+    if (saved.status === "completed") checkError(await db.from("t07_completion_records").upsert({todo_id:saved.id,active:true,completed_at:new Date().toISOString(),updated_at:new Date().toISOString()},{onConflict:"todo_id"}));
+    else if (id && completionFor(id)) checkError(await db.from("t07_completion_records").upsert({todo_id:id,active:false,updated_at:new Date().toISOString()},{onConflict:"todo_id"}));
     resetTodoForm(); await loadAll(state.plan.id); setStatus(id?"할 일을 수정했습니다.":"할 일을 서버에 저장했습니다.",false);
   } catch(error) { setStatus("할 일 저장 실패: "+error.message,true); }
   finally { setBusy(false); }
@@ -320,8 +353,8 @@ async function toggleCompletion(todo) {
   setBusy(true);
   try {
     const next=todo.status==="completed"?"todo":"completed";
-    checkError(await db.from("t06_todos").update({status:next}).eq("id",todo.id).select("id").single());
-    checkError(await db.from("t06_completion_records").upsert({todo_id:todo.id,active:next==="completed",completed_at:new Date().toISOString(),updated_at:new Date().toISOString()},{onConflict:"todo_id"}));
+    checkError(await db.from("t07_todos").update({status:next}).eq("id",todo.id).select("id").single());
+    checkError(await db.from("t07_completion_records").upsert({todo_id:todo.id,active:next==="completed",completed_at:new Date().toISOString(),updated_at:new Date().toISOString()},{onConflict:"todo_id"}));
     await loadAll(state.plan.id); setStatus(next==="completed"?"완료로 저장했습니다. todo_id 기본키로 중복 완료 기록을 막았습니다.":"완료를 취소했습니다. 기존 실행 근거는 보존됩니다.",false);
   } catch(error) { await loadAll(state.plan && state.plan.id); setStatus("완료 상태 저장 실패: "+error.message,true); }
   finally { setBusy(false); }
@@ -329,14 +362,14 @@ async function toggleCompletion(todo) {
 async function softDeleteTodo(todo) {
   if (busy || !window.confirm("이 할 일을 목록에서 숨길까요? 실행·완료 기록은 유지됩니다.")) return;
   setBusy(true);
-  try { checkError(await db.from("t06_todos").update({deleted_at:new Date().toISOString()}).eq("id",todo.id).select("id").single()); await loadAll(state.plan.id); setStatus("할 일을 숨겼습니다. 기존 근거는 서버에 보존됩니다.",false); }
+  try { checkError(await db.from("t07_todos").update({deleted_at:new Date().toISOString()}).eq("id",todo.id).select("id").single()); await loadAll(state.plan.id); setStatus("할 일을 숨겼습니다. 기존 근거는 서버에 보존됩니다.",false); }
   catch(error) { setStatus("할 일 삭제 실패: "+error.message,true); }
   finally { setBusy(false); }
 }
 async function softDeletePlan() {
   if (busy || !state.plan || !window.confirm("현재 계획을 목록에서 숨길까요? 관련 실행·회고 데이터는 삭제하지 않습니다.")) return;
   setBusy(true);
-  try { checkError(await db.from("t06_plans").update({deleted_at:new Date().toISOString(),status:"paused"}).eq("id",state.plan.id).select("id").single()); await loadAll(); setStatus("계획을 숨겼습니다. 관련 기록은 보존됩니다.",false); }
+  try { checkError(await db.from("t07_plans").update({deleted_at:new Date().toISOString(),status:"paused"}).eq("id",state.plan.id).select("id").single()); await loadAll(); setStatus("계획을 숨겼습니다. 관련 기록은 보존됩니다.",false); }
   catch(error) { setStatus("계획 삭제 실패: "+error.message,true); }
   finally { setBusy(false); }
 }
@@ -350,7 +383,7 @@ async function saveLog(event) {
   const actual=round2((endMs-startMs)/60000);
   const payload={todo_id:todoId,started_at:new Date(startMs).toISOString(),ended_at:new Date(endMs).toISOString(),actual_minutes:actual,blocker_reason:$("log-blocker").value.trim()};
   setBusy(true);
-  try { const data=checkError(await db.from("t06_execution_records").insert(payload).select("*").single()); await loadAll(state.plan.id); $("log-blocker").value=""; $("log-start").value=dateFromISO(new Date().toISOString()); $("log-end").value=dateFromISO(new Date(Date.now()+30*60000).toISOString()); updateLogDuration(); setStatus("실행 기록 저장 완료 · 실제 " + minutes(data.actual_minutes) + " · 실행 ID " + data.id,false); }
+  try { const data=checkError(await db.from("t07_execution_records").insert(payload).select("*").single()); await loadAll(state.plan.id); $("log-blocker").value=""; $("log-start").value=dateFromISO(new Date().toISOString()); $("log-end").value=dateFromISO(new Date(Date.now()+30*60000).toISOString()); updateLogDuration(); setStatus("실행 기록 저장 완료 · 실제 " + minutes(data.actual_minutes) + " · 실행 ID " + data.id,false); }
   catch(error) { setStatus("실행 기록 저장 실패: "+error.message,true); }
   finally { setBusy(false); }
 }
@@ -365,7 +398,7 @@ async function persistReflection() {
   const start=$("reflection-start").value || state.plan.start_date, end=$("reflection-end").value || state.plan.end_date;
   if (end<start) throw new Error("회고 종료일은 시작일보다 빠를 수 없습니다.");
   const payload={plan_id:state.plan.id,period_start:start,period_end:end,reflection:$("reflection-text").value.trim(),improvement:$("improvement").value.trim()};
-  const result=await db.from("t06_reflections").upsert(payload,{onConflict:"plan_id,period_start,period_end"}).select("*").single();
+  const result=await db.from("t07_reflections").upsert(payload,{onConflict:"plan_id,period_start,period_end"}).select("*").single();
   return checkError(result);
 }
 async function saveReflection(event) {
@@ -385,9 +418,9 @@ async function createNextPlan(event) {
   setBusy(true);
   try {
     const reflection=await persistReflection();
-    const plan=checkError(await db.from("t06_plans").insert({title,start_date:start,end_date:end,priority:$("next-priority").value,estimated_minutes:Math.floor(num($("next-estimate").value)),success_criteria:$("next-goal").value.trim()}).select("*").single());
-    try { checkError(await db.from("t06_plan_improvement_links").insert({next_plan_id:plan.id,source_reflection_id:reflection.id,improvement_text:improvement}).select("*").single()); }
-    catch(linkError) { await db.from("t06_plans").update({deleted_at:new Date().toISOString(),status:"paused"}).eq("id",plan.id); throw new Error("다음 계획은 생성됐지만 개선점 연결에 실패했습니다. 숨김 처리 후 오류를 표시합니다: "+linkError.message); }
+    const plan=checkError(await db.from("t07_plans").insert({title,start_date:start,end_date:end,priority:$("next-priority").value,estimated_minutes:Math.floor(num($("next-estimate").value)),success_criteria:$("next-goal").value.trim()}).select("*").single());
+    try { checkError(await db.from("t07_plan_improvement_links").insert({next_plan_id:plan.id,source_reflection_id:reflection.id,improvement_text:improvement}).select("*").single()); }
+    catch(linkError) { await db.from("t07_plans").update({deleted_at:new Date().toISOString(),status:"paused"}).eq("id",plan.id); throw new Error("다음 계획은 생성됐지만 개선점 연결에 실패했습니다. 숨김 처리 후 오류를 표시합니다: "+linkError.message); }
     await loadAll(plan.id); $("reflection-start").value=start; $("reflection-end").value=end; $("reflection-text").value=""; $("improvement").value=""; $("next-start").value=""; $("next-end").value=""; renderAll(); $("next-title").value=""; $("next-goal").value=""; $("next-estimate").value="0"; setStatus("회고 " + reflection.id + "의 개선점을 다음 계획 " + plan.id + "에 연결했습니다.",false);
   } catch(error) { setStatus("다음 계획 연결 실패: "+error.message,true); }
   finally { setBusy(false); }
@@ -395,15 +428,141 @@ async function createNextPlan(event) {
 async function exportJson() {
   if (busy) return; setBusy(true);
   try {
-    const names=["t06_plans","t06_plan_revisions","t06_todos","t06_execution_records","t06_completion_records","t06_reflections","t06_plan_improvement_links"];
+    const names=["t07_plans","t07_plan_revisions","t07_todos","t07_execution_records","t07_completion_records","t07_reflections","t07_plan_improvement_links"];
     const pairs=await Promise.all(names.map(async (name)=>[name,checkError(await db.from(name).select("*"))||[]]));
     const bundle={schema_version:"pds-schema-v2",exported_at:new Date().toISOString(),timezone:"Asia/Seoul",source:"Supabase server database",tables:Object.fromEntries(pairs)};
     const blob=new Blob([JSON.stringify(bundle,null,2)],{type:"application/json;charset=utf-8"});
-    const url=URL.createObjectURL(blob); const a=document.createElement("a"); a.href=url; a.download="t06-plan-do-see-"+seoulDate()+".json"; document.body.append(a); a.click(); a.remove(); URL.revokeObjectURL(url);
-    setStatus("서버 DB의 7개 T06 테이블을 JSON으로 내보냈습니다.",false);
+    const url=URL.createObjectURL(blob); const a=document.createElement("a"); a.href=url; a.download="t07-plan-do-see-"+seoulDate()+".json"; document.body.append(a); a.click(); a.remove(); URL.revokeObjectURL(url);
+    setStatus("서버 DB의 7개 T07 테이블을 JSON으로 내보냈습니다.",false);
   } catch(error) { setStatus("내보내기 실패: "+error.message,true); }
   finally { setBusy(false); }
 }
+
+function showAuthMessage(text, isError) {
+  const el = $('auth-message');
+  el.textContent = text || '';
+  el.classList.toggle('error', !!isError);
+}
+function setAuthView(user) {
+  state.user = user || null;
+  const signedIn = !!state.user;
+  $('auth-panel').classList.toggle('hidden', signedIn);
+  $('app-content').classList.toggle('hidden', !signedIn);
+  $('signedin-actions').classList.toggle('hidden', !signedIn);
+  $('account-tools').classList.toggle('hidden', !signedIn);
+  $('migration-panel').classList.add('hidden');
+  if ($('whoami')) $('whoami').textContent = signedIn ? (state.user.email || '로그인됨') : '';
+  if (signedIn) $('security-message').textContent = '';
+  if (!signedIn) {
+    state.plans = []; state.plan = null; state.todos = []; state.logs = [];
+    state.completions = []; state.reflections = []; state.links = []; state.revisions = [];
+    state.selectedEvidence = '';
+    renderAll();
+  }
+}
+async function refreshMigrationStatus() {
+  const panel = $('migration-panel');
+  const sessionInfo = await apiRequest('/api/auth/session');
+  if (!sessionInfo.error && sessionInfo.data && sessionInfo.data.expiresAt) $('security-message').textContent = '세션 만료 예정: ' + new Date(sessionInfo.data.expiresAt * 1000).toLocaleString('ko-KR') + '. 로그아웃·비밀번호 변경·계정 삭제는 서버에서 기존 세션을 무효화합니다.';
+  const result = await apiRequest('/api/auth/migration-status');
+  if (result.error) { panel.classList.add('hidden'); return; }
+  const data = result.data || {};
+  if (data.imported) {
+    panel.classList.add('hidden');
+    $('security-message').textContent = 'T06 자료 이관 완료. 이 계정에 복사된 기록은 T07에서만 관리됩니다.';
+  } else if (data.available) {
+    panel.classList.remove('hidden');
+    $('migration-message').textContent = '이 계정은 원본 T06 기록의 이관 대상으로 지정되어 있습니다. 이관은 한 번만 실행할 수 있습니다.';
+  } else {
+    panel.classList.add('hidden');
+    if (data.claimed) $('security-message').textContent = 'T06 이관 권한이 다른 계정에 이미 연결되어 있습니다.';
+  }
+}
+async function bootAuth() {
+  const result = await apiRequest('/api/auth/session');
+  if (!result.error && result.data && result.data.user) {
+    setAuthView(result.data.user);
+    if (result.data.expiresAt) $('security-message').textContent = '세션 만료 예정: ' + new Date(result.data.expiresAt * 1000).toLocaleString('ko-KR') + '. 로그아웃·비밀번호 변경·계정 삭제는 서버에서 기존 세션을 무효화합니다.';
+    await loadAll();
+    await refreshMigrationStatus();
+  } else {
+    setAuthView(null);
+    showAuthMessage('이 다이어리는 로그인 후에만 사용할 수 있습니다.', false);
+  }
+}
+$('auth-form').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const email = $('auth-email').value.trim();
+  const password = $('auth-password').value;
+  const result = await apiRequest('/api/auth/login', 'POST', { email, password });
+  $('auth-password').value = '';
+  $('auth-password').setAttribute('autocomplete', 'current-password');
+  if (result.error) { showAuthMessage(result.error.message, true); return; }
+  setAuthView(result.data.user);
+  showAuthMessage('', false);
+  await loadAll();
+  await refreshMigrationStatus();
+});
+$('auth-signup').addEventListener('click', async () => {
+  const email = $('auth-email').value.trim();
+  const password = $('auth-password').value;
+  $('auth-password').setAttribute('autocomplete', 'new-password');
+  if (!email || !password) { showAuthMessage('이메일과 비밀번호를 입력해 주세요.', true); return; }
+  const result = await apiRequest('/api/auth/signup', 'POST', { email, password });
+  $('auth-password').value = '';
+  $('auth-password').setAttribute('autocomplete', 'current-password');
+  if (result.error) { showAuthMessage(result.error.message, true); return; }
+  if (result.data && result.data.confirmed && result.data.user) {
+    setAuthView(result.data.user);
+    showAuthMessage('', false);
+    await loadAll();
+    await refreshMigrationStatus();
+  } else {
+    showAuthMessage('가입 요청을 받았습니다. 이메일 확인을 완료한 뒤 로그인해 주세요.', false);
+  }
+});
+$('logout').addEventListener('click', async () => {
+  const result = await apiRequest('/api/auth/logout', 'POST', {});
+  if (result.error) { $('security-message').textContent = result.error.message; return; }
+  setAuthView(null);
+  showAuthMessage('로그아웃했습니다. 서버 세션을 무효화했습니다.', false);
+});
+$('change-password-open').addEventListener('click', () => {
+  $('password-form').classList.remove('hidden');
+  $('new-password').focus();
+});
+$('cancel-password').addEventListener('click', () => {
+  $('password-form').classList.add('hidden');
+  $('password-form').reset();
+});
+$('password-form').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const newPassword = $('new-password').value;
+  const result = await apiRequest('/api/auth/password', 'POST', { newPassword });
+  $('password-form').reset();
+  $('password-form').classList.add('hidden');
+  if (result.error) { $('security-message').textContent = result.error.message; return; }
+  setAuthView(null);
+  showAuthMessage('비밀번호를 변경했습니다. 기존 세션은 모두 무효화됐습니다. 새 비밀번호로 다시 로그인해 주세요.', false);
+});
+$('delete-account').addEventListener('click', async () => {
+  if (!window.confirm('계정을 삭제하면 이 계정의 T07 자료와 세션이 삭제됩니다. 계속할까요?')) return;
+  const result = await apiRequest('/api/auth/delete-account', 'POST', {});
+  if (result.error) { $('security-message').textContent = result.error.message; return; }
+  setAuthView(null);
+  showAuthMessage('계정을 삭제했습니다. 세션을 종료했습니다.', false);
+});
+$('import-t06').addEventListener('click', async () => {
+  const button = $('import-t06');
+  button.disabled = true;
+  $('migration-message').textContent = '기록을 안전하게 복사하는 중…';
+  const result = await apiRequest('/api/auth/migrate-t06', 'POST', {});
+  button.disabled = false;
+  if (result.error) { $('migration-message').textContent = result.error.message; return; }
+  await loadAll();
+  await refreshMigrationStatus();
+  setStatus('T06 기록을 이 계정으로 복사했습니다. 원본은 변경하지 않았습니다.', false);
+});
 
 $("refresh").addEventListener("click",()=>loadAll(state.plan&&state.plan.id));
 $("export").addEventListener("click",exportJson);
@@ -426,5 +585,5 @@ $("improvement").addEventListener("input",()=>{$("next-improvement-preview").val
 $("log-start").value=dateFromISO(new Date(Date.now()-30*60000).toISOString());
 $("log-end").value=dateFromISO(new Date().toISOString());
 updateLogDuration();
-loadAll();
+bootAuth();
 
